@@ -1,0 +1,136 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="RRC Log">
+<title>RRC Log</title>
+<style>
+:root{--bg:#f2f3ee;--card:#fff;--ink:#1b2340;--go:#2b50d8;--stop:#c92a62;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#12162a;--card:#1d2340;--ink:#eef0fa;--go:#4b6df0;--stop:#e0487d}}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:480px;background:var(--bg);color:var(--ink);font:17px -apple-system,sans-serif;padding:calc(16px + env(safe-area-inset-top)) 16px calc(24px + env(safe-area-inset-bottom))}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:2px solid transparent;border-radius:12px;padding:12px;width:100%;min-height:48px}
+input,select{margin:4px 0 10px}
+#time{font:200 clamp(64px,21vw,100px)/1.2 -apple-system,sans-serif;font-variant-numeric:tabular-nums;text-align:center;margin:12px 0}
+#cats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+#cats button[aria-pressed=true]{border-color:var(--go);font-weight:700}
+#main{background:var(--go);color:#fff;font-size:28px;font-weight:700;min-height:84px}
+#main.run{background:var(--stop)}
+button:disabled{opacity:.4}
+.row{display:flex;gap:8px;margin-top:8px}
+li{list-style:none;margin:8px 0}ul{padding:0}
+li button{text-align:left}
+small{display:block;opacity:.75}
+h2{font-size:20px;margin-top:28px}
+dialog{background:var(--bg);color:var(--ink);border:0;border-radius:16px;width:92%}
+</style></head><body>
+<div id="time">0:00:00</div>
+<div id="cats"></div>
+<input id="desc" placeholder="Task (optional)" aria-label="Task description">
+<button id="main" disabled>Start</button>
+<p id="msg" role="status"></p>
+<div class="row"><button id="syncBtn">Sync now</button><button id="setBtn">Settings</button></div>
+<h2>History (last 30 days)</h2><ul id="list"></ul>
+
+<dialog id="edit"><label>Category<select id="eCat"></select></label>
+<label>Task<input id="eDesc"></label>
+<label>Start<input id="eStart" type="datetime-local" step="1"></label>
+<label>End<input id="eEnd" type="datetime-local" step="1"></label>
+<p id="eErr" role="alert"></p>
+<div class="row"><button id="eSave">Save</button><button id="eVoid">Void</button><button id="eClose">Cancel</button></div></dialog>
+
+<dialog id="settings"><label>Apps Script web app URL<input id="url" type="url"></label>
+<label>Secret key<input id="key" type="password"></label>
+<div class="row"><button id="sSave">Save</button><button id="sClose">Cancel</button></div></dialog>
+
+<script>
+const $=id=>document.getElementById(id);
+const load=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}};
+const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}catch{say('Could not save on this phone. Free up storage and retry.');return false}};
+const say=t=>$('msg').textContent=t;
+let cats=load('cats',['Artwork Creation','Product Development','Production','Business Administration','Marketing','Sales & Vending']);
+let active=load('active',null), recs=load('recs',[]), box=load('box',[]), cfg=load('cfg',{});
+let picked=active?.cat||'', editing, busy=false;
+const LONG=12*3600e3;
+const now=()=>Math.floor(Date.now()/1000)*1000;
+const dur=ms=>{const s=Math.max(0,Math.floor(ms/1000));return `${Math.floor(s/3600)}:${String(Math.floor(s/60)%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`};
+
+function tick(){
+  const ms=active?Date.now()-active.start:0;
+  $('time').textContent=dur(ms);
+  if(ms>LONG) say('Running over 12 hours. Press End, then correct the time.');
+}
+function draw(){
+  $('cats').replaceChildren(...cats.map(c=>{const b=document.createElement('button');b.textContent=c;b.setAttribute('aria-pressed',c===picked);b.disabled=!!active;b.onclick=()=>{picked=c;draw()};return b}));
+  $('main').textContent=active?'End':'Start';
+  $('main').className=active?'run':'';
+  $('main').disabled=!active&&!picked;
+  $('list').replaceChildren(...[...recs].sort((a,b)=>b.start-a.start).map(r=>{
+    const li=document.createElement('li'),b=document.createElement('button'),s=document.createElement('small');
+    b.textContent=`${r.cat}, ${dur(r.end-r.start)}${r.status==='Void'?' (void)':''}`;
+    s.textContent=`${new Date(r.start).toLocaleString()} ${r.desc}${box.some(x=>x.id===r.id)?' (unsynced)':''}`;
+    b.append(s);b.onclick=()=>open(r);li.append(b);return li}));
+  $('syncBtn').textContent=box.length?`Sync now (${box.length} unsynced)`:'Sync now';
+  tick();
+}
+function commit(r){
+  const nextRecs=[r,...recs.filter(x=>x.id!==r.id)], nextBox=[...box,{...r}];
+  if(!save('box',nextBox)||!save('recs',nextRecs)) return false;
+  box=nextBox;recs=nextRecs;draw();sync();return true;
+}
+$('main').onclick=()=>{
+  if(!active){
+    const a={id:'s'+Date.now().toString(36)+Math.random().toString(36).slice(2,7),cat:picked,start:now()};
+    if(!save('active',a)) return;
+    active=a;say('Timer started.');draw();return;
+  }
+  const r={...active,desc:$('desc').value.trim(),end:now(),status:'OK',rev:1};
+  if(!commit(r)) return;
+  active=null;localStorage.removeItem('active');$('desc').value='';picked='';say('Saved on this phone.');draw();
+  if(r.end-r.start>LONG) open(r);
+};
+$('desc').oninput=()=>{if(active){active.desc=$('desc').value;save('active',active)}};
+
+const local=t=>new Date(t-new Date(t).getTimezoneOffset()*60000).toISOString().slice(0,19);
+function open(r){
+  editing=r;$('eErr').textContent='';
+  $('eCat').replaceChildren(...[...new Set([r.cat,...cats])].map(c=>new Option(c)));
+  $('eCat').value=r.cat;$('eDesc').value=r.desc;$('eStart').value=local(r.start);$('eEnd').value=local(r.end);
+  $('edit').showModal();
+}
+function apply(status){
+  const start=new Date($('eStart').value).getTime(), end=new Date($('eEnd').value).getTime();
+  if(!(end>=start)) return $('eErr').textContent='End must be after start.';
+  if(status!=='Void'&&end-start>LONG&&$('eErr').textContent!=='Over 12 hours. Tap Save again to confirm.') return $('eErr').textContent='Over 12 hours. Tap Save again to confirm.';
+  if(commit({...editing,cat:$('eCat').value,desc:$('eDesc').value.trim(),start,end,status,rev:editing.rev+1})) $('edit').close();
+}
+$('eSave').onclick=()=>apply('Edited');
+$('eVoid').onclick=()=>apply('Void');
+$('eClose').onclick=()=>$('edit').close();
+$('setBtn').onclick=()=>{$('url').value=cfg.url||'';$('key').value=cfg.key||'';$('settings').showModal()};
+$('sClose').onclick=()=>$('settings').close();
+$('sSave').onclick=()=>{cfg={url:$('url').value.trim(),key:$('key').value.trim()};save('cfg',cfg);$('settings').close();sync()};
+
+async function sync(){
+  if(busy) return;
+  if(!cfg.url) return say('Saved on this phone. Add the Sheet connection in Settings.');
+  busy=true;let more=false;
+  try{
+    const sent=box.slice(0,50);
+    const res=await fetch(cfg.url,{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify({key:cfg.key,records:sent})});
+    const out=await res.json();
+    if(!out.ok) throw new Error(out.error);
+    box=box.slice(sent.length);save('box',box);more=box.length>0;
+    if(out.categories.length){cats=out.categories;save('cats',cats)}
+    const old=Date.now()-30*864e5;
+    recs=recs.filter(r=>r.start>old||box.some(x=>x.id===r.id));save('recs',recs);
+    say('Synced to Google Sheets.');
+  }catch(e){say('Not synced: '+e.message+'. Entries are kept on this phone.')}
+  busy=false;draw();if(more) sync();
+}
+$('syncBtn').onclick=sync;
+addEventListener('online',sync);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();sync()}});
+$('desc').value=active?.desc||'';
+setInterval(tick,500);draw();sync();
+if('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script></body></html>

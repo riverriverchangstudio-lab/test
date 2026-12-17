@@ -29,9 +29,11 @@ dialog{background:var(--bg);color:var(--ink);border:0;border-radius:16px;width:9
 <button id="main" disabled>Start</button>
 <p id="msg" role="status"></p>
 <div class="row"><button id="syncBtn">Sync now</button><button id="setBtn">Settings</button></div>
+<div class="row"><button id="addBtn">Add past session</button></div>
 <h2>History (last 30 days)</h2><ul id="list"></ul>
 
-<dialog id="edit"><label>Category<select id="eCat"></select></label>
+<dialog id="edit"><h3 id="eTitle">Edit session</h3>
+<label>Category<select id="eCat"></select></label>
 <label>Task<input id="eDesc"></label>
 <label>Start<input id="eStart" type="datetime-local" step="1"></label>
 <label>End<input id="eEnd" type="datetime-local" step="1"></label>
@@ -49,7 +51,7 @@ const save=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v));return true}cat
 const say=t=>$('msg').textContent=t;
 let cats=load('cats',['Artwork Creation','Product Development','Production','Business Administration','Marketing','Sales & Vending']);
 let active=load('active',null), recs=load('recs',[]), box=load('box',[]), cfg=load('cfg',{});
-let picked=active?.cat||'', editing, busy=false;
+let picked=active?.cat||'', editing, isNew=false, busy=false;
 const LONG=12*3600e3;
 const now=()=>Math.floor(Date.now()/1000)*1000;
 const dur=ms=>{const s=Math.max(0,Math.floor(ms/1000));return `${Math.floor(s/3600)}:${String(Math.floor(s/60)%60).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`};
@@ -66,7 +68,7 @@ function draw(){
   $('main').disabled=!active&&!picked;
   $('list').replaceChildren(...[...recs].sort((a,b)=>b.start-a.start).map(r=>{
     const li=document.createElement('li'),b=document.createElement('button'),s=document.createElement('small');
-    b.textContent=`${r.cat}, ${dur(r.end-r.start)}${r.status==='Void'?' (void)':''}`;
+    b.textContent=`${r.cat}, ${dur(r.end-r.start)}${r.status==='Void'?' (void)':r.status==='Manual'?' (manual)':''}`;
     s.textContent=`${new Date(r.start).toLocaleString()} ${r.desc}${box.some(x=>x.id===r.id)?' (unsynced)':''}`;
     b.append(s);b.onclick=()=>open(r);li.append(b);return li}));
   $('syncBtn').textContent=box.length?`Sync now (${box.length} unsynced)`:'Sync now';
@@ -92,18 +94,30 @@ $('desc').oninput=()=>{if(active){active.desc=$('desc').value;save('active',acti
 
 const local=t=>new Date(t-new Date(t).getTimezoneOffset()*60000).toISOString().slice(0,19);
 function open(r){
-  editing=r;$('eErr').textContent='';
+  editing=r;isNew=false;$('eErr').textContent='';$('eTitle').textContent='Edit session';$('eVoid').hidden=false;
   $('eCat').replaceChildren(...[...new Set([r.cat,...cats])].map(c=>new Option(c)));
   $('eCat').value=r.cat;$('eDesc').value=r.desc;$('eStart').value=local(r.start);$('eEnd').value=local(r.end);
   $('edit').showModal();
 }
+$('addBtn').onclick=()=>{
+  const t=now();
+  editing={id:'m'+Date.now().toString(36)+Math.random().toString(36).slice(2,7),cat:cats[0],desc:'',start:t-3600e3,end:t,status:'Manual',rev:0};
+  isNew=true;$('eErr').textContent='';$('eTitle').textContent='Add past session';$('eVoid').hidden=true;
+  $('eCat').replaceChildren(...cats.map(c=>new Option(c)));
+  $('eCat').value=picked&&cats.includes(picked)?picked:cats[0];
+  $('eDesc').value='';$('eStart').value=local(editing.start);$('eEnd').value=local(editing.end);
+  $('edit').showModal();
+};
 function apply(status){
   const start=new Date($('eStart').value).getTime(), end=new Date($('eEnd').value).getTime();
   if(!(end>=start)) return $('eErr').textContent='End must be after start.';
-  if(status!=='Void'&&end-start>LONG&&$('eErr').textContent!=='Over 12 hours. Tap Save again to confirm.') return $('eErr').textContent='Over 12 hours. Tap Save again to confirm.';
-  if(commit({...editing,cat:$('eCat').value,desc:$('eDesc').value.trim(),start,end,status,rev:editing.rev+1})) $('edit').close();
+  const clash=recs.find(x=>x.id!==editing.id&&x.status!=='Void'&&x.start<end&&x.end>start);
+  if(status!=='Void'&&clash&&$('eErr').textContent!=='Overlaps another session. Tap Save again to confirm.') return $('eErr').textContent='Overlaps another session. Tap Save again to confirm.';
+  if(status!=='Void'&&end-start>LONG&&$('eErr').textContent!=='Over 12 hours. Tap Save again to confirm.'&&!clash) return $('eErr').textContent='Over 12 hours. Tap Save again to confirm.';
+  const keep=editing.status==='Manual'&&status!=='Void'?'Manual':status;
+  if(commit({...editing,cat:$('eCat').value,desc:$('eDesc').value.trim(),start,end,status:keep,rev:editing.rev+1})) $('edit').close();
 }
-$('eSave').onclick=()=>apply('Edited');
+$('eSave').onclick=()=>apply(isNew?'Manual':'Edited');
 $('eVoid').onclick=()=>apply('Void');
 $('eClose').onclick=()=>$('edit').close();
 $('setBtn').onclick=()=>{$('url').value=cfg.url||'';$('key').value=cfg.key||'';$('settings').showModal()};
